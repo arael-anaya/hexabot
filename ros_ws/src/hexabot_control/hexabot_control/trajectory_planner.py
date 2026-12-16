@@ -8,9 +8,12 @@ import rclpy
 from geometry_msgs.msg import PoseArray, PoseStamped, Twist
 from nav_msgs.msg import Odometry, Path
 from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import Float32, String, UInt8
+from visualization_msgs.msg import Marker, MarkerArray
 
-from hexabot_control.config import MODE_ESTOP, MODE_SIT, MODE_WALK
+from hexabot_control.config import MODE_ESTOP, MODE_SIT, MODE_STAND, MODE_WALK
+from hexabot_control.obstacle_avoidance import plan_path
 
 
 class CubicSpline2D:
@@ -63,6 +66,15 @@ class TrajectoryPlanner(Node):
         self.heading_gain = d('heading_gain', 1.5).value
         self.default_gait = d('gait', 'tripod').value
         self.max_waypoints = 4
+        # flat list of x, y, radius (odom frame, meters); the robot starts facing +y
+        # the two rows make a slalom: pass the first on the left, the second on the right
+        flat = d('obstacles', [0.15, 0.6, 0.08,
+                               0.75, 0.6, 0.08,
+                               -0.15, 1.35, 0.08,
+                               -0.75, 1.35, 0.08]).value
+        self.obstacles = [tuple(flat[i:i + 3]) for i in range(0, len(flat) - 2, 3)]
+        # distance to keep between body center and obstacle surface (feet reach ~0.19 m)
+        self.clearance = d('robot_clearance', 0.22).value
 
         # Publishers matching keyboard_teleop.py
         self.cmd_pub = self.create_publisher(Twist, 'cmd_vel', 10)
@@ -71,6 +83,12 @@ class TrajectoryPlanner(Node):
         self.plan_pub = self.create_publisher(Path, 'planned_path', 10)
         self.error_pub = self.create_publisher(Float32, 'tracking_error', 10)
 
+        # latched, so RViz gets the obstacles even if it starts late
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.obstacle_pub = self.create_publisher(MarkerArray, 'obstacles', latched)
+        self._publish_obstacles()
+
+        self.create_subscription(PoseStamped, 'goal_pose', self._goal_cb, 10)
         self.create_subscription(Odometry, 'odom', self._odom_cb, 10)
         self.create_subscription(PoseArray, 'waypoints', self._waypoints_cb, 10)
         self.create_subscription(UInt8, 'mode_cmd', self._mode_cb, 10)
@@ -81,7 +99,29 @@ class TrajectoryPlanner(Node):
         self.goal_xy: Tuple[float, float] | None = None
 
         self.timer = self.create_timer(1.0 / self.rate, self._control_loop)
+
+        # demo: stand up, then plan to demo_goal and walk there
+        self.demo_goal = d('demo_goal', [0.0, 2.0]).value
+        self.demo_timer = None
+        if d('demo', False).value:
+            # wait for RViz and the other nodes to start
+            self.demo_timer = self.create_timer(5.0, self._demo_stand)
         self.get_logger().info('TrajectoryPlanner ready. Publish up to 4 poses to /waypoints.')
+
+    def _demo_stand(self):
+        if not self.has_odom:
+            return  # try again on the next timer tick
+        self.demo_timer.cancel()
+        self.get_logger().info('Demo: standing up.')
+        self.mode_pub.publish(UInt8(data=MODE_STAND))
+        self.demo_timer = self.create_timer(3.0, self._demo_walk)
+
+    def _demo_walk(self):
+        self.demo_timer.cancel()
+        self.get_logger().info('Demo: planning path and walking to goal.')
+        goal = PoseStamped()
+        goal.pose.position.x, goal.pose.position.y = map(float, self.demo_goal)
+        self._goal_cb(goal)
 
     def _odom_cb(self, msg: Odometry):
         self.curr_x = msg.pose.pose.position.x
@@ -92,10 +132,33 @@ class TrajectoryPlanner(Node):
 
     def _mode_cb(self, msg: UInt8):
         if msg.data == MODE_ESTOP:
+            if self.demo_timer is not None:
+                self.demo_timer.cancel()
             self.spline_samples = self.goal_xy = None
             self.walking = False
             self._publish_stop()
             self.get_logger().warn('ESTOP received; trajectory cleared.')
+
+    def _publish_obstacles(self):
+        markers = MarkerArray()
+        for i, (x, y, r) in enumerate(self.obstacles):
+            m = Marker()
+            m.header.frame_id = 'odom'
+            m.ns, m.id = 'obstacles', i
+            m.type, m.action = Marker.CYLINDER, Marker.ADD
+            m.pose.position.x, m.pose.position.y, m.pose.position.z = float(x), float(y), 0.075
+            m.pose.orientation.w = 1.0
+            m.scale.x = m.scale.y = 2.0 * float(r)
+            m.scale.z = 0.15
+            m.color.r, m.color.g, m.color.b, m.color.a = 0.9, 0.2, 0.2, 1.0
+            markers.markers.append(m)
+        self.obstacle_pub.publish(markers)
+
+    # RViz "2D Goal Pose" tool: a single waypoint
+    def _goal_cb(self, msg: PoseStamped):
+        poses = PoseArray()
+        poses.poses.append(msg.pose)
+        self._waypoints_cb(poses)
 
     def _waypoints_cb(self, msg: PoseArray):
         if not self.has_odom:
@@ -110,8 +173,14 @@ class TrajectoryPlanner(Node):
         raw_pts: List[Tuple[float, float]] = [(self.curr_x, self.curr_y)]
         for pose in msg.poses[:self.max_waypoints]:
             pt = (pose.position.x, pose.position.y)
-            if math.dist(pt, raw_pts[-1]) > 0.01:
-                raw_pts.append(pt)
+            if math.dist(pt, raw_pts[-1]) <= 0.01:
+                continue
+            leg = plan_path(raw_pts[-1], pt, self.obstacles, self.clearance)
+            if leg is None:
+                self.get_logger().warn(
+                    f'No path to ({pt[0]:.2f}, {pt[1]:.2f}): blocked or too close to an obstacle.')
+                return
+            raw_pts.extend(leg)
         if len(raw_pts) < 2:
             self.get_logger().warn('No waypoint is far enough from the robot.')
             return

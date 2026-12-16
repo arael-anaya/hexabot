@@ -41,6 +41,9 @@ def generate_launch_description():
             'planner', default_value='false',
             description='Run trajectory_planner instead of keyboard_teleop '
                         '(both publish cmd_vel).'),
+        DeclareLaunchArgument(
+            'demo', default_value='false',
+            description='Stand up, plan around the obstacles and walk to the goal.'),
         display,
         Node(package='hexabot_control', executable='leg_ik', name='leg_ik',
              output='screen'),
@@ -61,8 +64,13 @@ def generate_launch_description():
              prefix=LaunchConfiguration('teleop_prefix'),
              condition=IfCondition(PythonExpression([
                  "'", LaunchConfiguration('teleop'), "' == 'true' and '",
-                 LaunchConfiguration('planner'), "' != 'true'"]))),
+                 LaunchConfiguration('planner'), "' != 'true' and '",
+                 LaunchConfiguration('demo'), "' != 'true'"]))),
         Node(package='hexabot_control', executable='trajectory_planner',
              name='trajectory_planner', output='screen',
-             condition=IfCondition(LaunchConfiguration('planner'))),
+             parameters=[{'demo': ParameterValue(
+                 LaunchConfiguration('demo'), value_type=bool)}],
+             condition=IfCondition(PythonExpression([
+                 "'", LaunchConfiguration('planner'), "' == 'true' or '",
+                 LaunchConfiguration('demo'), "' == 'true'"]))),
     ])

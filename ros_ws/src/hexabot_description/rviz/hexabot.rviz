@@ -10,7 +10,7 @@ Visualization Manager:
       Name: Grid
       Enabled: true
       Cell Size: 0.1
-      Plane Cell Count: 20
+      Plane Cell Count: 50
       Color: 160; 160; 164
       Reference Frame: odom
     - Class: rviz_default_plugins/Path
@@ -31,6 +31,12 @@ Visualization Manager:
       Line Style: Lines
       Line Width: 0.01
       Alpha: 1
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Obstacles
+      Enabled: true
+      Topic:
+        Value: /obstacles
+        Durability Policy: Transient Local
     - Class: rviz_default_plugins/RobotModel
       Name: RobotModel
       Enabled: true
@@ -61,18 +67,21 @@ Visualization Manager:
     - Class: rviz_default_plugins/Select
     - Class: rviz_default_plugins/FocusCamera
     - Class: rviz_default_plugins/Measure
+    - Class: rviz_default_plugins/SetGoal
+      Topic:
+        Value: /goal_pose
   Views:
     Current:
       Class: rviz_default_plugins/Orbit
       Name: Current View
-      Target Frame: base_link
-      Distance: 0.8
+      Target Frame: odom
+      Distance: 2.8
       Focal Point:
         X: 0
-        Y: 0
-        Z: 0.05
-      Pitch: 0.5
-      Yaw: 0.8
+        Y: 1.0
+        Z: 0
+      Pitch: 0.9
+      Yaw: 4.71
       Near Clip Distance: 0.01
       Value: Orbit (rviz)
 Window Geometry:
