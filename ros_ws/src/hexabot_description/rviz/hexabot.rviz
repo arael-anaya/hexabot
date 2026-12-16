@@ -22,6 +22,15 @@ Visualization Manager:
       Line Style: Lines
       Line Width: 0.01
       Alpha: 1
+    - Class: rviz_default_plugins/Path
+      Name: Plan
+      Enabled: true
+      Topic:
+        Value: /planned_path
+      Color: 0; 200; 255
+      Line Style: Lines
+      Line Width: 0.01
+      Alpha: 1
     - Class: rviz_default_plugins/RobotModel
       Name: RobotModel
       Enabled: true

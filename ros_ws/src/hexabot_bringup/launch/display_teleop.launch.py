@@ -5,7 +5,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
@@ -37,6 +37,10 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'teleop_prefix', default_value='xterm -e',
             description='Terminal wrapper for the keyboard (it needs a real tty).'),
+        DeclareLaunchArgument(
+            'planner', default_value='false',
+            description='Run trajectory_planner instead of keyboard_teleop '
+                        '(both publish cmd_vel).'),
         display,
         Node(package='hexabot_control', executable='leg_ik', name='leg_ik',
              output='screen'),
@@ -55,5 +59,10 @@ def generate_launch_description():
         Node(package='hexabot_control', executable='keyboard_teleop',
              name='keyboard_teleop', output='screen',
              prefix=LaunchConfiguration('teleop_prefix'),
-             condition=IfCondition(LaunchConfiguration('teleop'))),
+             condition=IfCondition(PythonExpression([
+                 "'", LaunchConfiguration('teleop'), "' == 'true' and '",
+                 LaunchConfiguration('planner'), "' != 'true'"]))),
+        Node(package='hexabot_control', executable='trajectory_planner',
+             name='trajectory_planner', output='screen',
+             condition=IfCondition(LaunchConfiguration('planner'))),
     ])

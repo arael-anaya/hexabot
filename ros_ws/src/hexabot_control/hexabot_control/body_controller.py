@@ -1,7 +1,7 @@
 import numpy as np
 import rclpy
 from geometry_msgs.msg import Point, PoseStamped, TransformStamped, Twist
-from nav_msgs.msg import Path
+from nav_msgs.msg import Odometry, Path
 from rclpy.node import Node
 from tf2_ros import TransformBroadcaster
 from rclpy.qos import qos_profile_sensor_data
@@ -13,7 +13,6 @@ from hexabot_control.gait_matching import GAITS, compute_tip_targets, neutral_ti
 from hexabot_control.limits import clamp, slew
 from hexabot_interfaces.msg import TipTargets
 from hexabot_interfaces.srv import SetGait, SetMode
-from nav_msgs.msg import Odometry, Path
 
 
 class BodyController(Node):
@@ -99,11 +98,11 @@ class BodyController(Node):
         odom.child_frame_id = tf.child_frame_id
         p , t = odom.pose.pose.position, tf.transform.translation
         p.x, p.y, p.z = t.x, t.y, t.z
-        odom.pose.pose.orientation = tf.transform.translation
+        odom.pose.pose.orientation = tf.transform.rotation
 
         odom.twist.twist.linear.x = float(self.vel[0])
         odom.twist.twist.linear.y = float(self.vel[1])
-        odom.twist.twist.linear.z = float(self.vel[2])
+        odom.twist.twist.angular.z = float(self.vel[2])
         self.odom_pub.publish(odom)
 
 

@@ -5,10 +5,10 @@ from typing import List, Tuple
 
 import numpy as np
 import rclpy
-from geometry_msgs.msg import PoseArray, Twist
-from nav_msgs.msg import Odometry
+from geometry_msgs.msg import PoseArray, PoseStamped, Twist
+from nav_msgs.msg import Odometry, Path
 from rclpy.node import Node
-from std_msgs.msg import String, UInt8
+from std_msgs.msg import Float32, String, UInt8
 
 from hexabot_control.config import MODE_ESTOP, MODE_SIT, MODE_WALK
 
@@ -68,6 +68,8 @@ class TrajectoryPlanner(Node):
         self.cmd_pub = self.create_publisher(Twist, 'cmd_vel', 10)
         self.gait_pub = self.create_publisher(String, 'gait_cmd', 10)
         self.mode_pub = self.create_publisher(UInt8, 'mode_cmd', 10)
+        self.plan_pub = self.create_publisher(Path, 'planned_path', 10)
+        self.error_pub = self.create_publisher(Float32, 'tracking_error', 10)
 
         self.create_subscription(Odometry, 'odom', self._odom_cb, 10)
         self.create_subscription(PoseArray, 'waypoints', self._waypoints_cb, 10)
@@ -110,15 +112,26 @@ class TrajectoryPlanner(Node):
             pt = (pose.position.x, pose.position.y)
             if math.dist(pt, raw_pts[-1]) > 0.01:
                 raw_pts.append(pt)
-            if len(raw_pts) < 2:
-                self.get_logger().warn('No waypoint is far enough from the robot.')
-                return
-        self.sprine_sampes = CubicSpline2D(raw_pts).sample()
+        if len(raw_pts) < 2:
+            self.get_logger().warn('No waypoint is far enough from the robot.')
+            return
+        self.spline_samples = CubicSpline2D(raw_pts).sample()
+        self._publish_plan()
         self.goal_xy = raw_pts[-1]
         self.progress = 0
         self.gait_pub.publish(String(data=self.default_gait))
         self.mode_pub.publish(UInt8(data=MODE_WALK))
         self.walking = True
+
+    def _publish_plan(self):
+        path = Path()
+        path.header.frame_id = 'odom'
+        for x, y in self.spline_samples:
+            ps = PoseStamped()
+            ps.header.frame_id = 'odom'
+            ps.pose.position.x, ps.pose.position.y = float(x), float(y)
+            path.poses.append(ps)
+        self.plan_pub.publish(path)
 
     def _control_loop(self):
         if self.spline_samples is None:
@@ -129,6 +142,8 @@ class TrajectoryPlanner(Node):
         # shouldn't search the whole way ahead, 
         window = dists[self.progress:self.progress + 15]      
         self.progress += int(np.argmin(window))
+        # approximate distance off the path
+        self.error_pub.publish(Float32(data=float(dists[self.progress])))
 
         near_end = self.progress >= len(dists) - 5
         if near_end and math.dist(pos, self.goal_xy) < self.goal_tolerance:
@@ -136,7 +151,7 @@ class TrajectoryPlanner(Node):
             return
 
         ahead = np.nonzero(dists[self.progress:] >= self.lookahead_dist)[0]
-        i = self.progress + int(ahead[0] if ahead.size else len(dists) - 1)
+        i = self.progress + int(ahead[0]) if ahead.size else len(dists) - 1
         tx, ty = self.spline_samples[i]
 
         heading = self.curr_yaw + math.pi /2
@@ -161,6 +176,7 @@ class TrajectoryPlanner(Node):
         self.walking = False
         self._publish_stop()
         self.mode_pub.publish(UInt8(data=MODE_SIT))
+        self.get_logger().info(reason)
 
 def main(args=None):
     rclpy.init(args=args)
