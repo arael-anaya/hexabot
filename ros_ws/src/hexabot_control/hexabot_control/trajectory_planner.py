@@ -152,4 +152,24 @@ class TrajectoryPlanner(Node):
 
         self.cmd_pub.publish(cmd)
 
-        
+    # publish empty twist to stop robot
+    def _publish_stop(self):
+        self.cmd_pub.publish(Twist())
+
+    def _stop_and_sit(self, reason: str):
+        self.spline_samples = self.goal_xy = None
+        self.walking = False
+        self._publish_stop()
+        self.mode_pub.publish(UInt8(data=MODE_SIT))
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = TrajectoryPlanner()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
