@@ -135,4 +135,21 @@ class TrajectoryPlanner(Node):
             self._stop_and_sit('Goal reached.')
             return
 
+        ahead = np.nonzero(dists[self.progress:] >= self.lookahead_dist)[0]
+        i = self.progress + int(ahead[0] if ahead.size else len(dists) - 1)
+        tx, ty = self.spline_samples[i]
+
+        heading = self.curr_yaw + math.pi /2
+        err = math.atan2(ty-self.curr_y, tx - self.curr_x) - heading
+        err = math.atan2(math.sin(err), math.cos(err))
+
+        cmd = Twist()
+        wz = self.heading_gain * err
+        cmd.angular.z = max(-self.angular_speed, min(self.angular_speed, wz))
+
+        if abs(err) < self.turn_in_place_thresh:
+            cmd.linear.x = self.linear_speed
+
+        self.cmd_pub.publish(cmd)
+
         
