@@ -13,6 +13,7 @@ from hexabot_control.gait_matching import GAITS, compute_tip_targets, neutral_ti
 from hexabot_control.limits import clamp, slew
 from hexabot_interfaces.msg import TipTargets
 from hexabot_interfaces.srv import SetGait, SetMode
+from nav_msgs.msg import Odometry, Path
 
 
 class BodyController(Node):
@@ -70,6 +71,8 @@ class BodyController(Node):
         self.path_pub = self.create_publisher(Path, 'odom_path', 10)
         self._path_count = 0
 
+        self.odom_pub = self.create_publisher(Odometry, 'odom', 10)
+
         self.create_timer(self.dt, self._tick)
         self.get_logger().info('body_controller started')
 
@@ -90,6 +93,20 @@ class BodyController(Node):
         tf.transform.rotation.z = qz
         tf.transform.rotation.w = qw
         self.tf_broadcaster.sendTransform(tf)
+
+        odom = Odometry()
+        odom.header = tf.header
+        odom.child_frame_id = tf.child_frame_id
+        p , t = odom.pose.pose.position, tf.transform.translation
+        p.x, p.y, p.z = t.x, t.y, t.z
+        odom.pose.pose.orientation = tf.transform.translation
+
+        odom.twist.twist.linear.x = float(self.vel[0])
+        odom.twist.twist.linear.y = float(self.vel[1])
+        odom.twist.twist.linear.z = float(self.vel[2])
+        self.odom_pub.publish(odom)
+
+
 
         self._path_count += 1
         if self._path_count % max(1, int(0.1 / self.dt)) == 0:
