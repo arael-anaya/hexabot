@@ -106,3 +106,33 @@ class TrajectoryPlanner(Node):
             self.get_logger().warn(f'Truncating {len(msg.poses)} waypoints to {self.max_waypoints}.')
 
         raw_pts: List[Tuple[float, float]] = [(self.curr_x, self.curr_y)]
+        for pose in msg.poses[:self.max_waypoints]:
+            pt = (pose.position.x, pose.position.y)
+            if math.dist(pt, raw_pts[-1]) > 0.01:
+                raw_pts.append(pt)
+            if len(raw_pts) < 2:
+                self.get_logger().warn('No waypoint is far enough from the robot.')
+                return
+        self.sprine_sampes = CubicSpline2D(raw_pts).sample()
+        self.goal_xy = raw_pts[-1]
+        self.progress = 0
+        self.gait_pub.publish(String(data=self.default_gait))
+        self.mode_pub.publish(UInt8(data=MODE_WALK))
+        self.walking = True
+
+    def _control_loop(self):
+        if self.spline_samples is None:
+            return
+        pos = np.array([self.curr_x, self.curr_y])
+        dists = np.linalg.norm(self.spline_samples - pos, axis=1)
+
+        # shouldn't search the whole way ahead, 
+        window = dists[self.progress:self.progress + 15]      
+        self.progress += int(np.argmin(window))
+
+        near_end = self.progress >= len(dists) - 5
+        if near_end and math.dist(pos, self.goal_xy) < self.goal_tolerance:
+            self._stop_and_sit('Goal reached.')
+            return
+
+        
