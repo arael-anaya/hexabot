@@ -1,0 +1,108 @@
+# Use cubic spline interpolation to command the movement type for a smooth trajectory through a series of teleop selected waypoints
+
+import math
+from typing import List, Tuple
+
+import numpy as np
+import rclpy
+from geometry_msgs.msg import PoseArray, Twist
+from nav_msgs.msg import Odometry
+from rclpy.node import Node
+from std_msgs.msg import String, UInt8
+
+from hexabot_control.config import MODE_ESTOP, MODE_SIT, MODE_WALK
+
+
+class CubicSpline2D:
+    """Natural 2D cubic spline parameterized by cumulative chord length s."""
+
+    def __init__(self, points: List[Tuple[float, float]]):
+        pts = np.asarray(points, dtype=float)
+        diffs = np.diff(pts, axis=0)
+        self.s = np.concatenate(([0.0], np.cumsum(np.hypot(diffs[:, 0], diffs[:, 1]))))
+        self.total_length = float(self.s[-1])
+        self.cx = self._fit_1d(self.s, pts[:, 0])
+        self.cy = self._fit_1d(self.s, pts[:, 1])
+
+    @staticmethod
+    def _fit_1d(s: np.ndarray, a: np.ndarray) -> np.ndarray:
+        n, h = len(s), np.diff(s)
+        A = np.zeros((n, n))
+        rhs = np.zeros(n)
+        A[0, 0] = A[-1, -1] = 1.0
+        for i in range(1, n - 1):
+            A[i, i - 1 : i + 2] = [h[i - 1], 2.0 * (h[i - 1] + h[i]), h[i]]
+            rhs[i] = 3.0 * ((a[i + 1] - a[i]) / h[i] - (a[i] - a[i - 1]) / h[i - 1])
+        c = np.linalg.solve(A, rhs)
+        b = (a[1:] - a[:-1]) / h - h * (2.0 * c[:-1] + c[1:]) / 3.0
+        d = (c[1:] - c[:-1]) / (3.0 * h)
+        return np.column_stack((a[:-1], b, c[:-1], d))
+
+    def sample(self, step: float = 0.02) -> np.ndarray:
+        s_vals = np.linspace(0.0, self.total_length, max(2, int(self.total_length / step) + 1))
+        idx = np.clip(np.searchsorted(self.s, s_vals, side='right') - 1, 0, len(self.s) - 2)
+        ds = s_vals - self.s[idx]
+        powers = np.vstack((np.ones_like(ds), ds, ds**2, ds**3))
+        return np.column_stack((
+            np.sum(self.cx[idx] * powers.T, axis=1),
+            np.sum(self.cy[idx] * powers.T, axis=1),
+        ))
+
+
+class TrajectoryPlanner(Node):
+    def __init__(self):
+        super().__init__('trajectory_planner')
+
+        d = self.declare_parameter
+        self.linear_speed = d('linear_speed', 0.06).value
+        self.angular_speed = d('angular_speed', 0.5).value
+        self.rate = d('rate', 20.0).value
+        self.lookahead_dist = d('lookahead_dist', 0.12).value
+        self.goal_tolerance = d('goal_tolerance', 0.04).value
+        self.turn_in_place_thresh = d('turn_in_place_thresh', 0.35).value
+        self.heading_gain = d('heading_gain', 1.5).value
+        self.default_gait = d('gait', 'tripod').value
+        self.max_waypoints = 4
+
+        # Publishers matching keyboard_teleop.py
+        self.cmd_pub = self.create_publisher(Twist, 'cmd_vel', 10)
+        self.gait_pub = self.create_publisher(String, 'gait_cmd', 10)
+        self.mode_pub = self.create_publisher(UInt8, 'mode_cmd', 10)
+
+        self.create_subscription(Odometry, 'odom', self._odom_cb, 10)
+        self.create_subscription(PoseArray, 'waypoints', self._waypoints_cb, 10)
+        self.create_subscription(UInt8, 'mode_cmd', self._mode_cb, 10)
+
+        self.curr_x = self.curr_y = self.curr_yaw = 0.0
+        self.has_odom = self.walking = False
+        self.spline_samples: np.ndarray | None = None
+        self.goal_xy: Tuple[float, float] | None = None
+
+        self.timer = self.create_timer(1.0 / self.rate, self._control_loop)
+        self.get_logger().info('TrajectoryPlanner ready. Publish up to 4 poses to /waypoints.')
+
+    def _odom_cb(self, msg: Odometry):
+        self.curr_x = msg.pose.pose.position.x
+        self.curr_y = msg.pose.pose.position.y
+        q = msg.pose.pose.orientation
+        self.curr_yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        self.has_odom = True
+
+    def _mode_cb(self, msg: UInt8):
+        if msg.data == MODE_ESTOP:
+            self.spline_samples = self.goal_xy = None
+            self.walking = False
+            self._publish_stop()
+            self.get_logger().warn('ESTOP received; trajectory cleared.')
+
+    def _waypoints_cb(self, msg: PoseArray):
+        if not self.has_odom:
+            self.get_logger().warn('Ignoring waypoints: no /odom received yet.')
+            return
+        if not msg.poses:
+            self._stop_and_sit('Empty waypoint list received; trajectory aborted.')
+            return
+        if len(msg.poses) > self.max_waypoints:
+            self.get_logger().warn(f'Truncating {len(msg.poses)} waypoints to {self.max_waypoints}.')
+
+        raw_pts: List[Tuple[float, float]] = [(self.curr_x, self.curr_y)]
